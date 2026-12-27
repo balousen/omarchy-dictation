@@ -118,7 +118,8 @@ static void deliver(char **command) {
 
 // Reads sound until it ends. Long dictations are transcribed at pauses along the way, so there is little left to do at the end.
 static void listen_to(int fd, char **command) {
-  int live = getenv("DICTATE_LIVE") != NULL, least = live ? RATE : 20 * RATE, pause = live ? RATE * 7 / 10 : RATE / 2;
+  const char *set = getenv("DICTATE_LIVE");
+  int live = set && !strcmp(set, "1"), least = live ? RATE : 20 * RATE, pause = live ? RATE * 7 / 10 : RATE / 2;
   size_t size = 1 << 20, used = 0;                       // bytes
   int from = 0, at = 0, quiet = 0, spoken = 0;           // samples: the untranscribed part, how far we looked, the pause so far
   float loudest = 0;
@@ -184,6 +185,7 @@ int main(int argc, char **argv) {
     if (!load()) return 1;
     for (int i = 2; i < argc; i++) {
       int fd = open(argv[i], O_RDONLY);
+      if (fd < 0) return perror(argv[i]), 1;
       listen_to(fd, NULL);
       putchar('\n');
       Delivered = 0;
