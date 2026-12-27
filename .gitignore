@@ -1,4 +1,5 @@
-dictation-clean
+/dictate
+/dictation-clean
 *.gguf
 *.bin
 __pycache__/

@@ -1,9 +1,17 @@
 CFLAGS ?= -march=native
+MODELS ?= /usr/share/omarchy-dictation
+override CFLAGS += -Wall -Wextra -O3 -ffast-math -fopenmp
+CLEAN = src/clean.c src/names.c src/numbers.c
 
-dictation-clean: src/dictation-clean.c src/numbers.c
-	$(CC) $(CPPFLAGS) $(CFLAGS) -Wall -Wextra -O3 -ffast-math -fopenmp $(LDFLAGS) -o $@ $^ -lm -lpcre2-8
+all: dictate dictation-clean
+
+dictate: src/dictate.c $(CLEAN) src/dictate.h
+	$(CC) $(CPPFLAGS) $(CFLAGS) -DMODELS='"$(MODELS)"' $(LDFLAGS) -o $@ src/dictate.c $(CLEAN) -ltranscribe -lm -lpcre2-8
+
+dictation-clean: src/dictation-clean.c $(CLEAN) src/dictate.h
+	$(CC) $(CPPFLAGS) $(CFLAGS) $(LDFLAGS) -o $@ src/dictation-clean.c $(CLEAN) -lm -lpcre2-8
 
 test: dictation-clean
 	./test.sh $(CLEANUP)
 
-.PHONY: test
+.PHONY: all test

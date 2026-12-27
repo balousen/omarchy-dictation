@@ -38,6 +38,11 @@ check 'I am here.' 'I am here.'
 check 'In May one of us left.' 'In May one of us left.'
 check 'I'\''m at five' 'I'\''m at five'
 check 'five six seven' 'five six seven'
+check 'I love Omachi and Hyperland.' 'I love Omarchy and Hyprland.'
+check "Omarchi's site is omachi dot org." "Omarchy's site is omarchy.org."
+check "Oh, Marchi, O'Marchy or Omar Chi" 'Omarchy, Omarchy or Omarchy'
+check 'It is on omachi.org.' 'It is on omarchy.org.'
+check 'Oh, Margie comes in March, on Monday.' 'Oh, Margie comes in March, on Monday.'
 check 'He said am I late' 'He said am I late'
 
 if [[ -n ${1:-} ]]; then

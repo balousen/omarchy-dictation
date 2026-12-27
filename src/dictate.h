@@ -1,0 +1,4 @@
+int clean_load(const char *path);          // 0 when the model can't be used; clean() then returns its text as it is
+const char *clean(const char *text);
+char *format_numbers(const char *text);
+char *spell_names(const char *text);
