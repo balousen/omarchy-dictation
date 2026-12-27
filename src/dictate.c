@@ -35,10 +35,14 @@ static void quiet(transcribe_log_level level, const char *message, void *data) {
   if (level == TRANSCRIBE_LOG_LEVEL_ERROR) fputs(message, stderr);
 }
 
-static int load(void) {
+static const char *model(const char *name) {
+  static char path[4096];
   const char *dir = getenv("DICTATE_MODELS");
-  char path[4096];
-  if (!dir) dir = MODELS;
+  snprintf(path, sizeof path, "%s/%s", dir ? dir : MODELS, name);
+  return path;
+}
+
+static int load(void) {
   if (!(Language = getenv("DICTATE_LANGUAGE"))) Language = "en";
   Raw = calloc(1, 1);
   transcribe_log_set(quiet, NULL);
@@ -46,15 +50,13 @@ static int load(void) {
   struct transcribe_model_load_params p;
   transcribe_model_load_params_init(&p);
   p.backend = TRANSCRIBE_BACKEND_CPU;
-  snprintf(path, sizeof path, "%s/speech.gguf", dir);
   struct transcribe_session_params session;
   transcribe_session_params_init(&session);
   int cores = sysconf(_SC_NPROCESSORS_ONLN);
   session.n_threads = cores < 6 ? cores : 6;             // more are no faster, and slow it down badly on a busy computer
-  int status = transcribe_open(path, &p, &session, &Speech);
-  if (status) { fprintf(stderr, "dictate: %s: %s\n", path, transcribe_status_string(status)); return 0; }
-  snprintf(path, sizeof path, "%s/cleanup.bin", dir);
-  if (!strcmp(Language, "en")) clean_load(path);         // it only knows English
+  int status = transcribe_open(model("speech.gguf"), &p, &session, &Speech);
+  if (status) { fprintf(stderr, "dictate: %s: %s\n", model("speech.gguf"), transcribe_status_string(status)); return 0; }
+  if (!strcmp(Language, "en")) clean_load(model("cleanup.bin"));         // it only knows English
   return 1;
 }
 
@@ -202,6 +204,7 @@ int main(int argc, char **argv) {
   if (recording && start) return 0;
   if (recording) return kill(pid, cancel ? SIGTERM : SIGINT) || flock(Lock, LOCK_EX);   // back once a new recording can start
   if (!start && !toggle) return 0;
+  if (access(model("speech.gguf"), R_OK)) { fprintf(stderr, "dictate: %s: %s\n", model("speech.gguf"), strerror(errno)); return 1; }
   sigset_t both;
   sigemptyset(&both); sigaddset(&both, SIGINT); sigaddset(&both, SIGTERM);
   sigprocmask(SIG_BLOCK, &both, NULL);                   // a stop that comes at once waits until the recorder runs
