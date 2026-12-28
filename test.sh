@@ -44,6 +44,18 @@ check "Oh, Marchi, O'Marchy or Omar Chi" 'Omarchy, Omarchy or Omarchy'
 check 'It is on omachi.org.' 'It is on omarchy.org.'
 check 'Oh, Margie comes in March, on Monday.' 'Oh, Margie comes in March, on Monday.'
 check 'He said am I late' 'He said am I late'
+check 'Growth was twenty five point three percent.' 'Growth was 25.3%.'
+check 'One point twenty-five, then one hundred point five, a four point five-year plan.' '1.25, then 100.5, a 4.5-year plan.'
+check 'Upgrade to version one point two point three.' 'Upgrade to version 1.2.3.'
+check 'Between one hundred and two hundred people.' 'Between one hundred and two hundred people.'
+check 'From two thousand and three thousand to one million two hundred and six thousand.' 'From two thousand and three thousand to 1,206,000.'
+check 'You may first want to look, and we march second.' 'You may first want to look, and we march second.'
+check 'Due May first or March the second.' 'Due May 1 or March 2.'
+check 'Meet at nine oh five a.m. tomorrow.' 'Meet at 9:05 AM tomorrow.'
+check 'We meet at five p.m. Bring your laptop.' 'We meet at 5 PM. Bring your laptop.'
+check 'Call at five p.m. Tuesday or six p.m. EST today.' 'Call at 5 PM Tuesday or 6 PM EST today.'
+check 'It rang. At five p.m. John called.' 'It rang. At 5 PM John called.'
+check 'Take a look at example dot com, or write to look dot out at example dot com.' 'Take a look at example.com, or write to look.out@example.com.'
 
 if [[ -n ${1:-} ]]; then
   check 'Um, I think we should meet at four thirty p.m. on Tuesday.' 'I think we should meet at 4:30 PM on Tuesday.' "$1"

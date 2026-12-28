@@ -13,11 +13,13 @@
 #define SCALE "hundred|thousand|million|billion"
 #define NUMBER "(?:(?:" WORD ")(?:[ -](?:" WORD "|" SCALE "|and(?= (?:" WORD "))))*)"
 #define ORDINAL "first|second|third|fourth|fifth|sixth|seventh|eighth|ninth|tenth|eleventh|twelfth|thirteenth|fourteenth|fifteenth|sixteenth|seventeenth|eighteenth|nineteenth|twentieth|thirtieth"
-#define MONTH "January|February|March|April|May|June|July|August|September|October|November|December"
+// "may first" and "march second" are dates only with a capital
+#define MONTH "January|February|(?-i:March)|April|(?-i:May)|June|July|August|September|October|November|December"
 #define HOUR UNITS "|ten|eleven|twelve|1[0-2]|[1-9]"
-#define MINUTE "[0-5]\\d|(?:twenty|thirty|forty|fifty)(?:[ -](?:" UNITS "))?|ten|" TEENS
+#define MINUTE "[0-5]\\d|oh[ -](?:" UNITS ")|(?:twenty|thirty|forty|fifty)(?:[ -](?:" UNITS "))?|ten|" TEENS
 #define AMPM "([ap])\\.?\\s?m\\b\\.?"
 #define USER "[A-Za-z0-9]+(?:(?: dot | underscore | dash |[._-])[A-Za-z0-9]+)*"
+#define NOT_USER "look|looks|looked|looking|it|me|us|them|him|her|you|is|are|was|were|be|up|out|here|there|live|available|site|page"
 #define TLD "com|org|net|io|dev|co|ai|app|edu|gov"
 #define DOMAIN "[A-Za-z0-9-]+(?:(?: dot |\\.)[A-Za-z0-9-]+)*(?: dot |\\.)(?:" TLD "|me|uk|de|us)"
 
@@ -43,18 +45,21 @@ static Span word(Span *s) {                            // takes the next word of
   s->s += w.n; s->n -= w.n;
   return w;
 }
-// "two thousand five hundred and ten" is 2510; -1 when it is not one number ("five six")
+// "two thousand five hundred and ten" is 2510; -1 when it is not one number ("five six", "one hundred and two hundred")
 static long value(Span s) {
-  long total = 0, now = 0;
+  long total = 0, now = 0, least = 0;                  // least: the smallest of thousand and up so far
   enum { START, UNIT, TEN, SCALED } last = START;
   if (s.n && isdigit((uint8_t)*s.s)) return s.n > 15 ? -1 : atol(s.s);
   for (Span w; (w = word(&s)).n;) {
     long scale = is(w, "hundred") ? 100 : is(w, "thousand") ? 1000 : is(w, "million") ? 1000000 : is(w, "billion") ? 1000000000 : 0;
-    if (is(w, "and")) continue;
+    if (is(w, "and")) {
+      if (last != SCALED) return -1;
+      continue;
+    }
     if (scale) {
-      if (now > 1000000 || total > 1000000000000) return -1;
+      if (scale == 100 ? now > 99 : least && scale >= least) return -1;
       if (scale == 100) now = (now ? now : 1) * 100;
-      else total += (now ? now : 1) * scale, now = 0;
+      else total += (now ? now : 1) * scale, now = 0, least = scale;
       last = SCALED;
       continue;
     }
@@ -85,25 +90,47 @@ static char *replace(char *text, const char *pattern, int flags, Rule *rule) {
 }
 #define PUT(span) (span).n, (span).s
 
-static int decimal(const Match *m, FILE *o) {          // "four point three"
+static int decimal(const Match *m, FILE *o) {          // "four point three", "one point two point three"
   Span rest = group(m, 2);
   long whole = value(group(m, 1));
-  char digits[256]; int n = 0, space = rest.s[rest.n - 1] == ' ';
+  char digits[256]; int n = 0, tens = 0, space = rest.s[rest.n - 1] == ' ';
   for (Span w; (w = word(&rest)).n;) {
     if (isdigit((uint8_t)*w.s)) n += snprintf(digits + n, sizeof digits - n, "%.*s", PUT(w));
+    else if (is(w, "point")) n += snprintf(digits + n, sizeof digits - n, ".");
     else if (name(w) < 0) return 0;
-    else n += snprintf(digits + n, sizeof digits - n, "%d", name(w));
+    else {
+      if (tens && name(w) > 0 && name(w) < 10) n--;      // "twenty five" is 25
+      n += snprintf(digits + n, sizeof digits - n, "%d", name(w));
+    }
+    tens = name(w) >= 20;
     if (n >= (int)sizeof digits) return 0;
   }
   if (whole < 0) return 0;
   return fprintf(o, "%ld.%s%s", whole, digits, space ? " " : "");
 }
-static int clock_(const Match *m, FILE *o) {           // "four thirty p.m."
-  long h = value(group(m, 1)), min = group(m, 2).n ? value(group(m, 2)) : 0;
+// The dot of "p.m." may end the sentence too: it does before a capital, unless that is a day, a month or a time zone,
+// or the time is what the sentence starts with ("At five p.m. John called").
+static int ends_sentence(const Match *m) {
+  static const char *part[] = {"Monday", "Tuesday", "Wednesday", "Thursday", "Friday", "Saturday", "Sunday", "January", "February", "March", "April",
+    "May", "June", "July", "August", "September", "October", "November", "December", "Eastern", "Central", "Mountain", "Pacific", "I"};
+  const char *after = m->text + m->at[1];
+  int words = 0;
+  if (after[-1] != '.' || *after != ' ' || !isupper((uint8_t)after[1]) || isupper((uint8_t)after[2])) return 0;
+  Span rest = {after, strlen(after)}, next = word(&rest);
+  while (next.n && !isalpha((uint8_t)next.s[next.n - 1])) next.n--;
+  for (size_t i = 0; i < sizeof part / sizeof *part; i++) if (is(next, part[i])) return 0;
+  for (const char *c = m->text + m->at[0]; c > m->text && !strchr(".?!", c[-1]); c--)
+    words += c[-1] == ' ' && c - 1 > m->text && !strchr(".?!", c[-2]);
+  return words > 1;                                    // more than the "At"
+}
+static int clock_(const Match *m, FILE *o) {           // "four thirty p.m.", "nine oh five a.m."
+  Span minute = group(m, 2);
+  if (minute.n && tolower(*minute.s) == 'o') word(&minute);
+  long h = value(group(m, 1)), min = minute.n ? value(minute) : 0;
   if (h < 1 || h > 12 || min < 0 || min > 59) return 0;
   fprintf(o, "%ld", h);
   if (min) fprintf(o, ":%02ld", min);
-  return fprintf(o, " %cM", toupper(*group(m, 3).s));
+  return fprintf(o, " %cM%s", toupper(*group(m, 3).s), ends_sentence(m) ? "." : "");
 }
 static int day(const Match *m, FILE *o) {              // "January twenty third"
   int v = 1;
@@ -159,7 +186,7 @@ char *format_numbers(const char *text) {               // the caller frees the r
   enum { I = PCRE2_CASELESS };
   char *t = strdup(text);
   int stop = has(t, AMPM "\\s*$") && has(t, "[.?!]\\s*$");   // the dot of "p.m." also ended the sentence
-  t = replace(t, "\\b(" WORD "|\\d+) point ((?:(?:" WORD "|\\d+)[ ]?)+)(?=\\W|$)", I, decimal);
+  t = replace(t, "\\b(" NUMBER "|\\d+) point ((?:(?:(?:" TENS ")-(?:" UNITS ")|" WORD "|\\d+|point(?= (?:" WORD "|\\d)))[ ]?)+)(?=\\W|$)", I, decimal);
   t = replace(t, "\\b(" HOUR ")(?:[ :.](" MINUTE "))? ?" AMPM, I, clock_);
   if (stop && !has(t, "[.?!]\\s*$")) {
     size_t n = strlen(t);
@@ -175,6 +202,6 @@ char *format_numbers(const char *text) {               // the caller frees the r
   t = replace(t, "\\$?(\\d[\\d,.]*\\d|\\d)( million| billion)? dollars?(?: and (\\d+) cents?)?\\b", I, dollars);
   t = replace(t, "(\\d[\\d,.]*) euros?\\b", I, euros);
   t = replace(t, "(\\d) ([gm])(?:iga|ega)bytes?\\b", I, bytes);
-  t = replace(t, "\\b(" USER ") at (" DOMAIN ")\\b", I, email);
+  t = replace(t, "\\b(?!(?:" NOT_USER ") at )(" USER ") at (" DOMAIN ")\\b", I, email);
   return replace(t, "\\b((?:[A-Za-z0-9-]+ dot )+(?:" TLD ")(?: slash [A-Za-z0-9-]+)*)\\b", 0, web);
 }
