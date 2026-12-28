@@ -19,4 +19,6 @@ class Encoder(torch.nn.Module):
 half=lambda n:(n-1)//2+1
 a=half(FRAMES);x=(torch.randn(1,FRAMES,128),torch.ones(1,a),torch.ones(1,half(a)),torch.ones(1,half(half(a))))
 o=ov.convert_model(torch.export.export(Encoder().eval(),x));o.reshape({i:list(e.shape) for i,e in zip(o.inputs,x)})
-ov.save_model(nncf.compress_weights(o,mode=nncf.CompressWeightsMode.INT8_SYM),out)
+with tempfile.TemporaryDirectory() as d:
+    ov.save_model(o,d+"/half.xml");o=ov.Core().read_model(d+"/half.xml")     # in half precision first, as the released file was
+    ov.save_model(nncf.compress_weights(o,mode=nncf.CompressWeightsMode.INT8_SYM),out)
