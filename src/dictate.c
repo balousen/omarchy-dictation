@@ -110,23 +110,23 @@ static void transcribe(const int16_t *sound, int n) {
   if (*t) Raw = realloc(Raw, used + strlen(t) + 2), sprintf(Raw + used, "%s%s", used ? " " : "", t);
 }
 
-// The speech model writes fourteen languages and doesn't say which it heard. Text is English unless more words speak against it.
+// The speech model writes fourteen languages and doesn't say which it heard. Text is English when more words speak for it than against it.
 static int is_english(const char *text) {
-  static const char *yes = " the and is to of it that you we be are have for with this not at was will can they from what my your ",
+  static const char *yes = " the and is to of it that you we be are have for with this not at was will can they from what my your i i'm it's uh so but if or by as he she his her our their has had do did does don't get got go let let's there here when where who why how which all just like then than out up about into over one two three four five seven eight nine ten twenty thirty forty fifty sixty hundred thousand half dollars dollar percent please thanks thank hello hey hi yes yeah okay good new open send call write make meet check use add need want would could should ",
     *no = " der das und ist nicht ich ein eine zu den mit auf wir sie le les des est et pas je vous nous une pour dans du que qui el los las es por para una con del se il che di non sono per della un os uma em com isso het een van dat niet ik je op zijn voor w z na nie jest się la de en ";
   int balance = 0;
   for (const char *c = text; *c;) {
     char word[34] = " ";
     int n = 1, foreign = 0;
     while (*c && !isalpha((uint8_t)*c) && (uint8_t)*c < 0xC3) c++;
-    for (; isalpha((uint8_t)*c) || (uint8_t)*c >= 0x80; c++) {
+    for (; isalpha((uint8_t)*c) || *c == '\'' || (uint8_t)*c >= 0x80; c++) {
       foreign |= (uint8_t)*c >= 0xC3 && (uint8_t)*c != 0xE2;             // a letter outside ASCII, not a dash or a quote
       if (n < 32) word[n++] = tolower((uint8_t)*c);
     }
     strcpy(word + n, " ");
     if (n > 1) balance += strstr(yes, word) ? 1 : foreign || strstr(no, word) ? -1 : 0;
   }
-  return balance >= 0;
+  return balance > 0;
 }
 
 // Writes Raw out the way people type and hands it to the command, or prints it.
@@ -157,14 +157,14 @@ static float loudness(const int16_t *s) {                 // of one frame, from 
 static int quieter(const void *a, const void *b) { return (*(float *)a > *(float *)b) - (*(float *)a < *(float *)b); }
 
 // On silence or a click the model makes words up. Speech is six frames above -50 dB, or for a quiet microphone
-// above -68 dB and three times the background, which is the quietest tenth that isn't digital silence.
+// above -68 dB and three times the background, which is the quietest tenth.
 static int has_speech(const int16_t *s, int n) {
-  int frames = n / FRAME, sound = 0, spoken = 0;
+  int frames = n / FRAME, spoken = 0;
   float *level = malloc(sizeof *level * (frames + 1));
-  for (int i = 0; i < frames; i++) if ((level[sound] = loudness(s + i * FRAME)) > 1e-5f) sound++;
-  qsort(level, sound, sizeof *level, quieter);
-  float least = fminf(.003f, fmaxf(.0004f, sound ? 3 * level[sound / 10] : 0));
-  for (int i = 0; i < sound; i++) spoken += level[i] > least;
+  for (int i = 0; i < frames; i++) level[i] = loudness(s + i * FRAME);
+  qsort(level, frames, sizeof *level, quieter);
+  float least = fminf(.003f, fmaxf(.0004f, frames ? 3 * level[frames / 10] : 0));
+  for (int i = 0; i < frames; i++) spoken += level[i] > least;
   free(level);
   return spoken >= 6;
 }
