@@ -113,10 +113,10 @@ static void transcribe(const int16_t *sound, int n) {
 // The speech model writes fourteen languages and doesn't say which it heard. Text is English when more words speak for it than against it.
 static int is_english(const char *text) {
   static const char *yes = " the and is to of it that you we be are have for with this not at was will can they from what my your i uh so but if or "
-      "by as he she his her our their has had do did does don get got go let let there here when where who why how which all "
+      "by as he she his her our their has had do did does get got go let let there here when where who why how which all "
       "just like then than out up about into over one two three four five seven eight nine ten eleven twelve thirteen fourteen "
       "fifteen sixteen seventeen eighteen nineteen twenty thirty forty fifty sixty seventy eighty ninety hundred thousand "
-      "million first second third fourth fifth half dollars dollar gigabytes megabytes percent please thanks thank hello hey hi "
+      "first third fourth fifth half dollars dollar gigabytes megabytes percent please thanks thank hello hey hi "
       "yes yeah okay good new open send call write make meet check use add need want would could should ",
     *no = " der das und ist nicht ich ein eine zu den mit auf wir sie le les des est et pas je vous nous une pour dans du que qui el "
       "los las es por para una con del se il che di non sono per della un os uma em com isso het een van dat niet ik je op zijn "
