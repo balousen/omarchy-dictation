@@ -6,9 +6,12 @@
 // With DICTATE_LIVE=1, COMMAND runs at every pause with what was said since the last one, instead of once at the end.
 // There is no daemon: the models load while you speak, and the program is gone once the text is delivered.
 #define _GNU_SOURCE
+#include <ctype.h>
+#include <dlfcn.h>
 #include <errno.h>
 #include <fcntl.h>
 #include <math.h>
+#include <pthread.h>
 #include <signal.h>
 #include <stdint.h>
 #include <stdio.h>
@@ -21,10 +24,7 @@
 #include "dictate.h"
 
 enum { RATE = 16000, FRAME = RATE / 100 * 3, LONGEST = RATE * 60 * 30 };
-enum { SPOKEN = 6 };                                     // frames of sound that make speech; on silence or a click the model makes words up
-static const float SOUND = .003f;                        // -50 dB
 static struct transcribe_session *Speech;
-static const char *Language;
 static volatile sig_atomic_t Signal;
 static pid_t Recorder;
 static char *Raw;                                        // heard, not yet delivered
@@ -42,8 +42,20 @@ static const char *model(const char *name) {
   return path;
 }
 
+static pthread_t Npu;
+static int HasNpu;
+
+static void *load_npu(void *library) {
+  int (*npu_load)(const char *, const char *) = dlsym(library, "npu_load");
+  char cache[4096], network[4096];
+  const char *dir = getenv("XDG_CACHE_HOME");
+  snprintf(cache, sizeof cache, "%s%s/omarchy-dictation", dir ? dir : getenv("HOME"), dir ? "" : "/.cache");
+  snprintf(network, sizeof network, "%s", model("speech-npu.xml"));
+  if (npu_load(network, cache)) transcribe_set_encoder(dlsym(library, "npu_encode"));
+  return NULL;
+}
+
 static int load(void) {
-  if (!(Language = getenv("DICTATE_LANGUAGE"))) Language = "en";
   Raw = calloc(1, 1);
   transcribe_log_set(quiet, NULL);
   transcribe_init_backends_default();
@@ -53,10 +65,12 @@ static int load(void) {
   struct transcribe_session_params session;
   transcribe_session_params_init(&session);
   int cores = sysconf(_SC_NPROCESSORS_ONLN);
-  session.n_threads = cores < 6 ? cores : 6;             // more are no faster, and slow it down badly on a busy computer
+  session.n_threads = cores > 9 ? 8 : cores > 2 ? cores - 2 : 1;         // on every core, any other work would hold it up
   int status = transcribe_open(model("speech.gguf"), &p, &session, &Speech);
   if (status) { fprintf(stderr, "dictate: %s: %s\n", model("speech.gguf"), transcribe_status_string(status)); return 0; }
-  if (!strcmp(Language, "en")) clean_load(model("cleanup.bin"));         // it only knows English
+  clean_load(model("cleanup.bin"));
+  void *library = access("/dev/accel/accel0", R_OK) ? NULL : dlopen("dictate-npu.so", RTLD_NOW);
+  HasNpu = library && !pthread_create(&Npu, NULL, load_npu, library);    // the processor does the work until it's ready
   return 1;
 }
 
@@ -86,7 +100,6 @@ static void transcribe(const int16_t *sound, int n) {
   float *f = malloc(sizeof *f * n);
   for (int i = 0; i < n; i++) f[i] = sound[i] / 32768.f;
   transcribe_run_params_init(&p);
-  p.language = Language;
   p.timestamps = TRANSCRIBE_TIMESTAMPS_NONE;
   int status = transcribe_run(Speech, f, n, &p);
   free(f);
@@ -97,11 +110,30 @@ static void transcribe(const int16_t *sound, int n) {
   if (*t) Raw = realloc(Raw, used + strlen(t) + 2), sprintf(Raw + used, "%s%s", used ? " " : "", t);
 }
 
+// The speech model writes fourteen languages and doesn't say which it heard. Text is English unless more words speak against it.
+static int is_english(const char *text) {
+  static const char *yes = " the and is to of it that you we be are have for with this not at was will can they from what my your ",
+    *no = " der das und ist nicht ich ein eine zu den mit auf wir sie le les des est et pas je vous nous une pour dans du que qui el los las es por para una con del se il che di non sono per della un os uma em com isso het een van dat niet ik je op zijn voor w z na nie jest się la de en ";
+  int balance = 0;
+  for (const char *c = text; *c;) {
+    char word[34] = " ";
+    int n = 1, foreign = 0;
+    while (*c && !isalpha((uint8_t)*c) && (uint8_t)*c < 0xC3) c++;
+    for (; isalpha((uint8_t)*c) || (uint8_t)*c >= 0x80; c++) {
+      foreign |= (uint8_t)*c >= 0xC3 && (uint8_t)*c != 0xE2;             // a letter outside ASCII, not a dash or a quote
+      if (n < 32) word[n++] = tolower((uint8_t)*c);
+    }
+    strcpy(word + n, " ");
+    if (n > 1) balance += strstr(yes, word) ? 1 : foreign || strstr(no, word) ? -1 : 0;
+  }
+  return balance >= 0;
+}
+
 // Writes Raw out the way people type and hands it to the command, or prints it.
 static void deliver(char **command) {
   if (!*Raw) return;
   char *t = spell_names(Raw), *line;
-  if (!strcmp(Language, "en")) t = format_numbers(clean(t));
+  if (is_english(t)) t = format_numbers(clean(t));       // both know only English
   if (asprintf(&line, "%s%s", Delivered++ ? " " : "", t) < 0) exit(1);
   *Raw = 0;
   if (!command) { fputs(line, stdout); return; }
@@ -116,12 +148,33 @@ static void deliver(char **command) {
   while (waitpid(pid, NULL, 0) < 0 && errno == EINTR);
 }
 
+static float loudness(const int16_t *s) {                 // of one frame, from 0 to 1
+  float sum = 0;
+  for (int i = 0; i < FRAME; i++) sum += (float)s[i] * s[i];
+  return sqrtf(sum / FRAME) / 32768;
+}
+
+static int quieter(const void *a, const void *b) { return (*(float *)a > *(float *)b) - (*(float *)a < *(float *)b); }
+
+// On silence or a click the model makes words up. Speech is six frames above -50 dB, or for a quiet microphone
+// above -68 dB and three times the background, which is the quietest tenth that isn't digital silence.
+static int has_speech(const int16_t *s, int n) {
+  int frames = n / FRAME, sound = 0, spoken = 0;
+  float *level = malloc(sizeof *level * (frames + 1));
+  for (int i = 0; i < frames; i++) if ((level[sound] = loudness(s + i * FRAME)) > 1e-5f) sound++;
+  qsort(level, sound, sizeof *level, quieter);
+  float least = fminf(.003f, fmaxf(.0004f, sound ? 3 * level[sound / 10] : 0));
+  for (int i = 0; i < sound; i++) spoken += level[i] > least;
+  free(level);
+  return spoken >= 6;
+}
+
 // Reads sound until it ends. Long dictations are transcribed at pauses along the way, so there is little left to do at the end.
 static void listen_to(int fd, char **command) {
   const char *set = getenv("DICTATE_LIVE");
-  int live = set && !strcmp(set, "1"), least = live ? RATE : 20 * RATE, pause = live ? RATE * 7 / 10 : RATE / 2;
+  int live = set && !strcmp(set, "1"), least = live ? RATE : 16 * RATE, pause = live ? RATE * 7 / 10 : RATE / 2;
   size_t size = 1 << 20, used = 0;                       // bytes
-  int from = 0, at = 0, quiet = 0, spoken = 0;           // samples: the untranscribed part, how far we looked, the pause so far
+  int from = 0, at = 0, quiet = 0;                       // samples: the untranscribed part, how far we looked, the pause so far
   float loudest = 0;
   char *b = malloc(size);
   int16_t *s;
@@ -129,22 +182,19 @@ static void listen_to(int fd, char **command) {
     if (got < 0) continue;
     if ((used += got) == size) b = realloc(b, size *= 2);
     for (s = (int16_t *)b; at + FRAME <= (int)(used / 2); at += FRAME) {
-      float sum = 0;
-      for (int i = at; i < at + FRAME; i++) sum += (float)s[i] * s[i];
-      sum = sqrtf(sum / FRAME) / 32768;
-      if (sum > loudest) loudest = sum;
-      spoken += sum > SOUND;
-      quiet = sum < loudest / 10 ? quiet + FRAME : 0;
-      if (quiet < pause || at - from < least || spoken < SPOKEN || Signal == SIGTERM) continue;
+      float level = loudness(s + at);
+      if (level > loudest) loudest = level;
+      quiet = level < loudest / 10 ? quiet + FRAME : 0;
+      if (quiet < pause || at - from < least || Signal == SIGTERM || !has_speech(s + from, at - from)) continue;
       transcribe(s + from, at - quiet / 2 - from);
-      from = at - quiet / 2; quiet = spoken = 0; loudest = 0;
+      from = at - quiet / 2; quiet = 0; loudest = 0;
       if (live) deliver(command);
     }
     if (used >= 2ul * LONGEST && Recorder) kill(Recorder, SIGTERM);
   }
   s = (int16_t *)b;
   if (command) recorded();
-  if (Signal != SIGTERM && spoken >= SPOKEN) transcribe(s + from, used / 2 - from);
+  if (Signal != SIGTERM && has_speech(s + from, used / 2 - from)) transcribe(s + from, used / 2 - from);
   if (Signal != SIGTERM) deliver(command);
   free(b);
 }
@@ -176,6 +226,8 @@ static void record(char **command) {
 
   if (!load()) { kill(Recorder, SIGTERM); exit(1); }
   listen_to(pipe[0], command);
+  close(Turn);
+  if (HasNpu) pthread_join(Npu, NULL);                   // the first time, it is still being prepared for the next dictation
   exit(0);
 }
 
@@ -183,6 +235,7 @@ int main(int argc, char **argv) {
   const char *verb = argc > 1 ? argv[1] : "";
   if (!strcmp(verb, "file")) {
     if (!load()) return 1;
+    if (HasNpu) pthread_join(Npu, NULL);
     for (int i = 2; i < argc; i++) {
       int fd = open(argv[i], O_RDONLY);
       if (fd < 0) return perror(argv[i]), 1;

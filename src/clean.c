@@ -29,17 +29,45 @@ static Lin lin(int in, int out) { Lin l; l.w = mat(out, in); l.b = vec(out); ret
 typedef struct { const float *g, *b; } Norm;
 static Norm norm_(int d) { Norm n; n.g = vec(d); n.b = vec(d); return n; }
 
+// Both sides are bytes, which processors multiply many times faster than floats.
+#define DOT(name) static int name(const uint8_t *x, const int8_t *q, int n) { int s = 0; for (int i = 0; i < n; i++) s += x[i] * q[i]; return s; }
+DOT(dot_any)
+static int (*dot)(const uint8_t *, const int8_t *, int) = dot_any;
 #ifdef __x86_64__
-__attribute__((target_clones("default", "arch=x86-64-v3", "arch=x86-64-v4")))
+__attribute__((target("avx2"))) DOT(dot_avx2)
+__attribute__((target("avxvnni"))) DOT(dot_avxvnni)
+__attribute__((target("avx512vnni,avx512vl"))) DOT(dot_avx512vnni)
+static void pick_dot(void) {
+  if (__builtin_cpu_supports("avx512vnni") && __builtin_cpu_supports("avx512vl")) dot = dot_avx512vnni;
+  else if (__builtin_cpu_supports("avxvnni")) dot = dot_avxvnni;
+  else if (__builtin_cpu_supports("avx2")) dot = dot_avx2;
+}
+#else
+static void pick_dot(void) {}
 #endif
-static void apply(const Lin *l, const float *x, float *y) {
-  for (int r = 0; r < l->w.rows; r++) {
-    const int8_t *q = l->w.q + (size_t)r * l->w.cols;
-    float s = 0;
-#pragma GCC ivdep
-    for (int c = 0; c < l->w.cols; c++) s += x[c] * (float)q[c];
-    y[r] = s * l->w.scale[r] + l->b[r];
+// y = Wx + b for n tokens. Each token's numbers become bytes around 128, with a scale of their own.
+static void apply(const Lin *l, const float *x, float *y, int n) {
+  int in = l->w.cols, out = l->w.rows;
+  uint8_t *b = malloc((size_t)n * in);
+  float scale[n];
+#pragma omp parallel
+  {
+#pragma omp for
+    for (int i = 0; i < n; i++) {
+      float top = 1e-9f;
+      for (int c = 0; c < in; c++) top = fmaxf(top, fabsf(x[i * in + c]));
+      scale[i] = top / 127;
+      for (int c = 0; c < in; c++) b[i * in + c] = (int)(x[i * in + c] / scale[i] + 128.5f);
+    }
+#pragma omp for
+    for (int r = 0; r < out; r++) {
+      const int8_t *q = l->w.q + (size_t)r * in;
+      int sum = 0;
+      for (int c = 0; c < in; c++) sum += q[c];
+      for (int i = 0; i < n; i++) y[i * out + r] = (dot(b + i * in, q, in) - 128 * sum) * scale[i] * l->w.scale[r] + l->b[r];
+    }
   }
+  free(b);
 }
 static void normalize(const Norm *n, float *x, int d) {
   float m = 0, v = 0;
@@ -94,24 +122,24 @@ static int pieces(const char *word, int n, int *id, int room) {
   return k;
 }
 
-static void encode(const int *id, int n, float *x) {   // x: n * dim, the last hidden states
+static void encode(const int *id, int n, float *x) {   // x: the last hidden states, dim for each token
   int E = H->emb, D = H->dim, K = H->heads, S = D / K;
   Mat we = mat(H->vocab, E), pe = mat(H->positions, E);
   const float *type = vec(E);
   Norm en = norm_(E);
   Lin project = lin(E, D);
-  float *e = malloc(4 * E), *q = malloc(4ul * n * D), *k = malloc(4ul * n * D), *v = malloc(4ul * n * D), *o = malloc(4ul * n * D);
+  float *e = calloc(n, 4 * E), *q = calloc(n, 4 * D), *k = calloc(n, 4 * D), *v = calloc(n, 4 * D), *o = calloc(n, 4 * D), *f = calloc(n, 4 * H->ffn);
   for (int i = 0; i < n; i++) {
-    for (int j = 0; j < E; j++) e[j] = we.q[(size_t)id[i] * E + j] * we.scale[id[i]] + pe.q[i * E + j] * pe.scale[i] + type[j];
-    normalize(&en, e, E); apply(&project, e, x + i * D);
+    for (int j = 0; j < E; j++) e[i * E + j] = we.q[(size_t)id[i] * E + j] * we.scale[id[i]] + pe.q[i * E + j] * pe.scale[i] + type[j];
+    normalize(&en, e + i * E, E);
   }
+  apply(&project, e, x, n);
   for (int l = 0; l < H->layers; l++) {
     Lin lq = lin(D, D), lk = lin(D, D), lv = lin(D, D), lo = lin(D, D);
     Norm n1 = norm_(D);
     Lin up = lin(D, H->ffn), down = lin(H->ffn, D);
     Norm n2 = norm_(D);
-#pragma omp parallel for
-    for (int i = 0; i < n; i++) apply(&lq, x + i * D, q + i * D), apply(&lk, x + i * D, k + i * D), apply(&lv, x + i * D, v + i * D);
+    apply(&lq, x, q, n), apply(&lk, x, k, n), apply(&lv, x, v, n);
     memset(o, 0, 4ul * n * D);
 #pragma omp parallel for collapse(2)
     for (int h = 0; h < K; h++)
@@ -126,19 +154,17 @@ static void encode(const int *id, int n, float *x) {   // x: n * dim, the last h
         for (int j = 0; j < n; j++) sum += a[j] = expf(a[j] - top);
         for (int j = 0; j < n; j++) for (int c = 0; c < S; c++) o[i * D + h * S + c] += a[j] / sum * v[j * D + h * S + c];
       }
+    apply(&lo, o, q, n);
+    for (int i = 0; i < n * D; i++) x[i] += q[i];
+    for (int i = 0; i < n; i++) normalize(&n1, x + i * D, D);
+    apply(&up, x, f, n);
 #pragma omp parallel for
-    for (int i = 0; i < n; i++) {
-      float *y = x + i * D, *t = q + i * D, f[H->ffn];
-      apply(&lo, o + i * D, t);
-      for (int j = 0; j < D; j++) y[j] += t[j];
-      normalize(&n1, y, D); apply(&up, y, f);
-      for (int j = 0; j < H->ffn; j++) f[j] = gelu(f[j]);
-      apply(&down, f, t);
-      for (int j = 0; j < D; j++) y[j] += t[j];
-      normalize(&n2, y, D);
-    }
+    for (int i = 0; i < n * H->ffn; i++) f[i] = gelu(f[i]);
+    apply(&down, f, q, n);
+    for (int i = 0; i < n * D; i++) x[i] += q[i];
+    for (int i = 0; i < n; i++) normalize(&n2, x + i * D, D);
   }
-  free(e), free(q), free(k), free(v), free(o);
+  free(e), free(q), free(k), free(v), free(o), free(f);
 }
 
 typedef struct { const char *s; int n; float keep; } Word;
@@ -149,11 +175,12 @@ static void score(Word *w, int from, int to) {         // fills w[from..to).keep
   id[0] = 101;
   for (int i = from; i < to; i++) first[i - from] = n, n += pieces(w[i].s, w[i].n, id + n, MAXTOK - 1 - n);
   id[n++] = 102;
-  float *x = malloc(4ul * n * H->dim);
+  float *x = calloc(n, 4 * H->dim), y[n];
   const uint8_t *start = Next;
   encode(id, n, x);
   Lin head = lin(H->dim, 1);
-  for (int i = from; i < to; i++) { float y; apply(&head, x + first[i - from] * H->dim, &y); w[i].keep = 1 / (1 + expf(-y)); }
+  apply(&head, x, y, n);
+  for (int i = from; i < to; i++) w[i].keep = 1 / (1 + expf(-y[first[i - from]]));
   Next = start;
   free(x);
 }
@@ -165,7 +192,8 @@ int clean_load(const char *path) {
   const Header *h = mmap(0, st.st_size, PROT_READ, MAP_PRIVATE | MAP_POPULATE, fd, 0);
   close(fd);
   if (h == MAP_FAILED || h->magic != 0x314c4344) return 0;
-  if (!getenv("OMP_NUM_THREADS") && omp_get_num_procs() > 6) omp_set_num_threads(6);
+  if (!getenv("OMP_NUM_THREADS") && omp_get_num_procs() > 8) omp_set_num_threads(8);
+  pick_dot();
   H = h;
   const char *p = (const char *)(H + 1);
   Next = (const uint8_t *)p + ((H->vocab_bytes + 3) & ~3);

@@ -14,4 +14,7 @@ dictation-clean: src/dictation-clean.c $(CLEAN) src/dictate.h
 test: dictation-clean
 	./test.sh $(CLEANUP)
 
+dictate-npu.so: src/npu.c
+	$(CC) $(CPPFLAGS) $(CFLAGS) -shared -fPIC $(LDFLAGS) -o $@ src/npu.c -lopenvino_c
+
 .PHONY: all test

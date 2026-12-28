@@ -1,0 +1,57 @@
+Lets a program run the encoder of Cohere Transcribe 2 somewhere else, such as on an NPU. When it returns 0, it runs here as usual.
+diff --git i/include/transcribe.h w/include/transcribe.h
+index f9e3e92..cee6de9 100644
+--- i/include/transcribe.h
++++ w/include/transcribe.h
+@@ -2591,6 +2591,14 @@ TRANSCRIBE_API void transcribe_reset_timings(struct transcribe_session * session
+ /* Result accessors - top level                                            */
+ /* ----------------------------------------------------------------------- */
+ 
++/*
++ * Runs the encoder of Cohere Transcribe 2 elsewhere. mel has one row of `frames`
++ * values per mel band, `valid` of them sound; out takes n rows for the decoder.
++ * Returning 0 leaves the piece to the model's own backend. Not thread-safe.
++ */
++typedef int (*transcribe_encoder)(const float * mel, int frames, int valid, float * out, int n);
++TRANSCRIBE_API void transcribe_set_encoder(transcribe_encoder encoder);
++
+ TRANSCRIBE_API const char * transcribe_full_text(const struct transcribe_session * session);
+ 
+ /*
+diff --git i/src/arch/cohere_v2/model.cpp w/src/arch/cohere_v2/model.cpp
+index c4386b3..cb9ada3 100644
+--- i/src/arch/cohere_v2/model.cpp
++++ w/src/arch/cohere_v2/model.cpp
+@@ -42,6 +42,12 @@
+ #include <utility>
+ #include <vector>
+ 
++static transcribe_encoder g_encoder = nullptr;
++
++extern "C" void transcribe_set_encoder(transcribe_encoder encoder) {
++    g_encoder = encoder;
++}
++
+ namespace transcribe::cohere_v2 {
+ 
+ extern const Arch arch;
+@@ -727,6 +733,19 @@ transcribe_status encode_piece(CohereV2Session *     s,
+                                          shape, 2, kTag);
+     }
+ 
++    if (g_encoder != nullptr && !opt.heads) {
++        out.T_full  = subsample_length(T_mel, hp);
++        out.T_valid = subsample_length(out.n_mel_valid, hp);
++        out.enc_dec.resize(static_cast<size_t>(hp.dec_d_model) * out.T_valid);
++        const int64_t t0 = ggml_time_us();
++        if (g_encoder(s->mel_buf.data(), T_mel, out.n_mel_valid, out.enc_dec.data(), out.T_valid)) {
++            out.enc_us = ggml_time_us() - t0;
++            out.ctc.clear();
++            out.wbh.clear();
++            return TRANSCRIBE_OK;
++        }
++    }
++
+     if (const auto st = new_compute_ctx(s, 65536, 32768); st != TRANSCRIBE_OK) {
+         return st;
+     }

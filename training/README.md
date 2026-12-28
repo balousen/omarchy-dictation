@@ -17,3 +17,4 @@ These are the scripts that made the released models, kept as they ran on one 24 
 2. `noiseft.py 1500 runs/speech 4e-6` tunes the model for 25 minutes on speech mixed with other voices and noise.
 3. `blend.py original.safetensors runs/speech/model.safetensors 0.6 blended.safetensors` averages it with the original.
 4. `swap.py` puts the weights into the BF16 GGUF from [handy-computer/cohere-transcribe-2.0-nano-gguf](https://huggingface.co/handy-computer/cohere-transcribe-2.0-nano-gguf). `transcribe-quantize` from transcribe.cpp then makes a Q4_K_M and a Q6_K version, and `mix.py` combines the two into one that Voxtype can read.
+5. `npu.py original speech.safetensors speech-npu.xml` turns the encoder into the network Intel NPUs run. It also needs `openvino` and `nncf`.

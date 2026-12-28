@@ -25,16 +25,31 @@ The models load while you speak, and the program is gone once the text is delive
 | Variable | |
 | --- | --- |
 | `DICTATE_LIVE=1` | Run the command at every pause instead of once at the end. It gets more words wrong (6.7% instead of 6.2%), because it can't take back what it already typed when you correct yourself. |
-| `DICTATE_LANGUAGE=de` | Speak another language: `fr` `de` `it` `es` `pt` `el` `nl` `pl` `zh` `ja` `ko` `vi` `ar`. Only English is cleaned up, because the cleanup model deletes real words in other languages. |
 | `DICTATE_MODELS=dir` | Where `speech.gguf` and `cleanup.bin` are, instead of `/usr/share/omarchy-dictation`. |
+
+## Languages
+
+Speak English, French, German, Italian, Spanish, Portuguese, Greek, Dutch, Polish, Chinese, Japanese, Korean, Vietnamese or Arabic. There is nothing to set: the speech model hears which one it is, as accurately as when it's told (within 0.4 points on 60 recordings of each). Only English is cleaned up, because the cleanup model deletes real words in other languages.
+
+## Intel NPUs
+
+With `dictate-npu.so` and `speech-npu.xml`/`.bin` (360 MB) installed, the speech model's encoder runs on an Intel NPU. The first dictation prepares it, which takes about 20 seconds in the background while the processor does the work. The result stays in `~/.cache/omarchy-dictation`.
+
+| From stop to text, Core Ultra X7 358H | Processor | NPU |
+| --- | --- | --- |
+| 4 seconds of speech | 0.14 s | 0.09 s |
+| 15 seconds of speech | 0.38 s | 0.19 s |
+
+It gets as many words right. AMD's NPU isn't used, because AMD's own numbers for this model there are slower than our processor times.
 
 ## Building
 
-It needs PipeWire, PCRE2, a C compiler with OpenMP, and [transcribe.cpp](https://github.com/handy-computer/transcribe.cpp) 0.6.0 built with `-DTRANSCRIBE_BUILD_SHARED=ON -DTRANSCRIBE_GGML_BACKEND_DL=ON -DGGML_CPU_ALL_VARIANTS=ON -DGGML_NATIVE=OFF`, which picks the fastest code for the processor when it starts.
+It needs PipeWire, PCRE2, a C compiler with OpenMP, and [transcribe.cpp](https://github.com/handy-computer/transcribe.cpp) 0.6.0 with [transcribe.patch](transcribe.patch) applied, built with `-DTRANSCRIBE_BUILD_SHARED=ON -DTRANSCRIBE_GGML_BACKEND_DL=ON -DGGML_CPU_ALL_VARIANTS=ON -DGGML_NATIVE=OFF`, which picks the fastest code for the processor when it starts.
 
 ```bash
 make
 make test CLEANUP=cleanup.bin
+make dictate-npu.so        # needs OpenVINO; goes next to transcribe.cpp's libraries
 ```
 
 ## Only the cleanup
@@ -59,8 +74,6 @@ Share of words wrong after both steps, on English clips kept out of training:
 | Noise (50) | 3.0% |
 
 Most of the dictation clips are read by a synthetic voice from the same family (Kokoro) as some of the training speech, though not by the same voices. We had seen about 25 of the test sentences before finishing.
-
-A 50-clip check took a median 0.07 s per clip for speech on an AMD laptop's CPU and 0.13 s on an Intel Core Ultra X7 358H.
 
 On 40 recordings each of German, Spanish, French and Japanese, the tuned speech model was as accurate as the original to within 0.1 points, or better.
 
