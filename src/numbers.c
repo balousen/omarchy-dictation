@@ -213,5 +213,5 @@ char *format_numbers(const char *text) {               // the caller frees the r
   t = replace(t, "(\\d[\\d,.]*) euros?\\b", I, euros);
   t = replace(t, "(\\d) ([gm])(?:iga|ega)bytes?\\b", I, bytes);
   t = replace(t, "\\b(?!(?:" NOT_USER ") at )(" USER ") at (" DOMAIN ")\\b", I, email);
-  return replace(t, "\\b(?!(?:the|a|an|this|that|every|each|another) dot )((?:[A-Za-z0-9-]+ dot )+(?:" TLD ")(?: slash [A-Za-z0-9-]+)*)\\b", I, web);
+  return replace(t, "\\b(?:(?<=//)|(?!(?:the|a|an|this|that|every|each|another) dot ))((?:[A-Za-z0-9-]+ dot )+(?:" TLD ")(?: slash [A-Za-z0-9-]+)*)\\b", I, web);
 }

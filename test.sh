@@ -56,6 +56,7 @@ check 'We meet at five p.m. Bring your laptop.' 'We meet at 5 PM. Bring your lap
 check 'Call at five p.m. Tuesday or six p.m. EST today.' 'Call at 5 PM Tuesday or 6 PM EST today.'
 check 'Tomorrow at  five p.m. John will call.' 'Tomorrow at  5 PM John will call.'
 check '(At five p.m. John called.)' '(At 5 PM John called.)'
+check 'Open https://a dot example dot com slash setup.' 'Open https://a.example.com/setup.'
 check 'The Dot Com bubble burst.' 'The Dot Com bubble burst.'
 check 'The values are five and two point three.' 'The values are five and 2.3.'
 check 'Take a look at example dot uk or Example Dot Com.' 'Take a look at example.uk or example.com.'
