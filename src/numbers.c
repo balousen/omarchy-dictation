@@ -12,6 +12,8 @@
 #define WORD TEENS "|" TENS "|ten|zero|" UNITS
 #define SCALE "hundred|thousand|million|billion"
 #define NUMBER "(?:(?:" WORD ")(?:[ -](?:" WORD "|" SCALE "|and(?= (?:" WORD "))))*)"
+// the number before "point", where "and" follows only a hundred or more: not "five and two point three"
+#define WHOLE "(?:(?:" WORD ")(?:[ -](?:" WORD "|(?:" SCALE ")(?: and(?= (?:" WORD ")))?))*)"
 #define ORDINAL "first|second|third|fourth|fifth|sixth|seventh|eighth|ninth|tenth|eleventh|twelfth|thirteenth|fourteenth|fifteenth|sixteenth|seventeenth|eighteenth|nineteenth|twentieth|thirtieth"
 // "may first" and "march second" are dates only with a capital
 #define MONTH "January|February|(?-i:March)|April|(?-i:May)|June|July|August|September|October|November|December"
@@ -20,8 +22,8 @@
 #define AMPM "([ap])\\.?\\s?m\\b\\.?"
 #define USER "[A-Za-z0-9]+(?:(?: dot | underscore | dash |[._-])[A-Za-z0-9]+)*"
 #define NOT_USER "look|looks|looked|looking|it|me|us|them|him|her|you|is|are|was|were|be|up|out|here|there|live|available|site|page"
-#define TLD "com|org|net|io|dev|co|ai|app|edu|gov"
-#define DOMAIN "[A-Za-z0-9-]+(?:(?: dot |\\.)[A-Za-z0-9-]+)*(?: dot |\\.)(?:" TLD "|me|uk|de|us)"
+#define TLD "com|org|net|io|dev|co|ai|app|edu|gov|uk|de"
+#define DOMAIN "[A-Za-z0-9-]+(?:(?: dot |\\.)[A-Za-z0-9-]+)*(?: dot |\\.)(?:" TLD "|me|us)"
 
 static const char *Names[] = {"zero", "one", "two", "three", "four", "five", "six", "seven", "eight", "nine", "ten", "eleven", "twelve",
   "thirteen", "fourteen", "fifteen", "sixteen", "seventeen", "eighteen", "nineteen", "twenty", "thirty", "forty", "fifty", "sixty", "seventy", "eighty", "ninety"};
@@ -109,19 +111,26 @@ static int decimal(const Match *m, FILE *o) {          // "four point three", "o
   return fprintf(o, "%ld.%s%s", whole, digits, space ? " " : "");
 }
 // The dot of "p.m." may end the sentence too: it does before a capital, unless that is a day, a month or a time zone,
-// or the time is what the sentence starts with ("At five p.m. John called").
+// or only words about time come before it ("Tomorrow at five p.m. John called").
 static int ends_sentence(const Match *m) {
   static const char *part[] = {"Monday", "Tuesday", "Wednesday", "Thursday", "Friday", "Saturday", "Sunday", "January", "February", "March", "April",
-    "May", "June", "July", "August", "September", "October", "November", "December", "Eastern", "Central", "Mountain", "Pacific", "I"};
-  const char *after = m->text + m->at[1];
-  int words = 0;
+    "May", "June", "July", "August", "September", "October", "November", "December", "Eastern", "Central", "Mountain", "Pacific", "I"},
+    *time[] = {"at", "on", "by", "from", "until", "till", "since", "before", "after", "around", "about", "starting", "every", "this", "next", "last",
+    "today", "tonight", "tomorrow", "yesterday", "morning", "afternoon", "evening", "night", "day", "week", "and", "so", "then"};
+  const char *after = m->text + m->at[1], *from = m->text + m->at[0];
   if (after[-1] != '.' || *after != ' ' || !isupper((uint8_t)after[1]) || isupper((uint8_t)after[2])) return 0;
   Span rest = {after, strlen(after)}, next = word(&rest);
   while (next.n && !isalpha((uint8_t)next.s[next.n - 1])) next.n--;
   for (size_t i = 0; i < sizeof part / sizeof *part; i++) if (is(next, part[i])) return 0;
-  for (const char *c = m->text + m->at[0]; c > m->text && !strchr(".?!", c[-1]); c--)
-    words += c[-1] == ' ' && c - 1 > m->text && !strchr(".?!", c[-2]);
-  return words > 1;                                    // more than the "At"
+  while (from > m->text && !strchr(".?!", from[-1])) from--;
+  for (rest = (Span){from, m->text + m->at[0] - from}; (next = word(&rest)).n;) {
+    int known = 0;
+    while (next.n && !isalpha((uint8_t)next.s[next.n - 1])) next.n--;
+    for (size_t i = 0; i < 7; i++) known |= is(next, part[i]);
+    for (size_t i = 0; i < sizeof time / sizeof *time; i++) known |= is(next, time[i]);
+    if (next.n && !known) return 1;
+  }
+  return 0;
 }
 static int clock_(const Match *m, FILE *o) {           // "four thirty p.m.", "nine oh five a.m."
   Span minute = group(m, 2);
@@ -186,7 +195,7 @@ char *format_numbers(const char *text) {               // the caller frees the r
   enum { I = PCRE2_CASELESS };
   char *t = strdup(text);
   int stop = has(t, AMPM "\\s*$") && has(t, "[.?!]\\s*$");   // the dot of "p.m." also ended the sentence
-  t = replace(t, "\\b(" NUMBER "|\\d+) point ((?:(?:(?:" TENS ")-(?:" UNITS ")|" WORD "|\\d+|point(?= (?:" WORD "|\\d)))[ ]?)+)(?=\\W|$)", I, decimal);
+  t = replace(t, "\\b(" WHOLE "|\\d+) point ((?:(?:(?:" TENS ")-(?:" UNITS ")|" WORD "|\\d+|point(?= (?:" WORD "|\\d)))[ ]?)+)(?=\\W|$)", I, decimal);
   t = replace(t, "\\b(" HOUR ")(?:[ :.](" MINUTE "))? ?" AMPM, I, clock_);
   if (stop && !has(t, "[.?!]\\s*$")) {
     size_t n = strlen(t);
@@ -203,5 +212,5 @@ char *format_numbers(const char *text) {               // the caller frees the r
   t = replace(t, "(\\d[\\d,.]*) euros?\\b", I, euros);
   t = replace(t, "(\\d) ([gm])(?:iga|ega)bytes?\\b", I, bytes);
   t = replace(t, "\\b(?!(?:" NOT_USER ") at )(" USER ") at (" DOMAIN ")\\b", I, email);
-  return replace(t, "\\b((?:[A-Za-z0-9-]+ dot )+(?:" TLD ")(?: slash [A-Za-z0-9-]+)*)\\b", 0, web);
+  return replace(t, "\\b((?:[A-Za-z0-9-]+ dot )+(?:" TLD ")(?: slash [A-Za-z0-9-]+)*)\\b", I, web);
 }
