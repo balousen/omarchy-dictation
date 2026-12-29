@@ -126,6 +126,7 @@ static int ends_sentence(const Match *m) {
   for (rest = (Span){from, m->text + m->at[0] - from}; (next = word(&rest)).n;) {
     int known = 0;
     while (next.n && !isalpha((uint8_t)next.s[next.n - 1])) next.n--;
+    while (next.n && !isalpha((uint8_t)*next.s)) next.s++, next.n--;
     for (size_t i = 0; i < 7; i++) known |= is(next, part[i]);
     for (size_t i = 0; i < sizeof time / sizeof *time; i++) known |= is(next, time[i]);
     if (next.n && !known) return 1;
@@ -212,5 +213,5 @@ char *format_numbers(const char *text) {               // the caller frees the r
   t = replace(t, "(\\d[\\d,.]*) euros?\\b", I, euros);
   t = replace(t, "(\\d) ([gm])(?:iga|ega)bytes?\\b", I, bytes);
   t = replace(t, "\\b(?!(?:" NOT_USER ") at )(" USER ") at (" DOMAIN ")\\b", I, email);
-  return replace(t, "\\b((?:[A-Za-z0-9-]+ dot )+(?:" TLD ")(?: slash [A-Za-z0-9-]+)*)\\b", I, web);
+  return replace(t, "\\b(?!(?:the|a|an|this|that|every|each|another) dot )((?:[A-Za-z0-9-]+ dot )+(?:" TLD ")(?: slash [A-Za-z0-9-]+)*)\\b", I, web);
 }
